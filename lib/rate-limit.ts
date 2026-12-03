@@ -30,8 +30,10 @@ export function isRateLimited(
 /**
  * Builds the limiter key for a request.
  *
- * Prefers the client IP (first hop of `x-forwarded-for`, which the hosting
- * proxy sets) over the session id: the session cookie is client-controlled,
+ * Prefers the client IP over the session id: `x-real-ip`, which Vercel sets
+ * and a client can't, then the first hop of `x-forwarded-for` (Vercel also
+ * overwrites it; behind another proxy a client could forge that hop, which is
+ * why it comes second). The session cookie is client-controlled,
  * so keying on it alone lets anyone reset their quota by sending a new
  * cookie. The session id is only a fallback for setups without a proxy
  * (plain `next dev` / `next start`).
@@ -44,7 +46,9 @@ export function rateLimitKey(
   headers: Pick<Headers, "get">,
   sessionId: string | null,
 ): string {
-  const ip = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const ip =
+    headers.get("x-real-ip")?.trim() ||
+    headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return `${scope}:${ip || sessionId || "anonymous"}`;
 }
 

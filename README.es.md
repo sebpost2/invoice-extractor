@@ -145,7 +145,7 @@ npm run lint        # ESLint
 npm run typecheck   # tsc --noEmit
 ```
 
-Hay 13 tests unitarios en cuatro archivos. `lib/extraction.test.ts` cubre `extractJson` y `safeParseDate`. `lib/rate-limit.test.ts` cubre el rate limiter y cómo arma sus claves. `app/api/search/route.test.ts` revisa que una búsqueda fallida devuelva un error genérico, y `app/search/page.test.tsx` que la página deje de llamar a Voyage al llegar al límite. No necesitan base de datos ni API keys reales.
+Hay 14 tests unitarios en cuatro archivos. `lib/extraction.test.ts` cubre `extractJson` y `safeParseDate`. `lib/rate-limit.test.ts` cubre el rate limiter y cómo arma sus claves. `app/api/search/route.test.ts` revisa que una búsqueda fallida devuelva un error genérico, y `app/search/page.test.tsx` que la página deje de llamar a Voyage al llegar al límite. No necesitan base de datos ni API keys reales.
 
 GitHub Actions (`.github/workflows/ci.yml`) corre lint, typecheck, tests y `next build` en Node 22 en cada push y pull request a `master`.
 

@@ -8,6 +8,11 @@ describe("rateLimitKey", () => {
     expect(rateLimitKey("search", headers, "session-b")).toBe("search:1.2.3.4")
   })
 
+  it("prefers x-real-ip over a forged x-forwarded-for", () => {
+    const headers = new Headers({ "x-real-ip": "5.6.7.8", "x-forwarded-for": "9.9.9.9" })
+    expect(rateLimitKey("search", headers, null)).toBe("search:5.6.7.8")
+  })
+
   it("keeps search and extract in separate buckets", () => {
     const headers = new Headers({ "x-forwarded-for": "1.2.3.4" })
     expect(rateLimitKey("search", headers, null)).not.toBe(
