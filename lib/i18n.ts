@@ -135,6 +135,8 @@ const enDict = {
       similarityLabel: "similarity",
       weakMatchHint:
         "No strong matches — showing the closest receipts. They may not be relevant to your query.",
+      errGeneric: "Search is unavailable right now. Try again in a moment.",
+      rateLimited: "Too many searches. Try again in a minute.",
       openReceipt: "Open →",
       demoTag: "demo",
     },
@@ -144,6 +146,8 @@ const enDict = {
       errFileType: "Only images are accepted (JPG, PNG, WEBP).",
       errFileTooBig: "Image too large (max 4 MB).",
       errRateLimited: "Too many requests. Try again in a minute.",
+      errExtractionFailed:
+        "The extraction could not be started. Try again in a moment.",
     },
 };
 
@@ -279,6 +283,9 @@ const esDict: Dict = {
       similarityLabel: "similitud",
       weakMatchHint:
         "Sin matches fuertes — mostrando las boletas más cercanas. Pueden no ser relevantes a tu consulta.",
+      errGeneric:
+        "La búsqueda no está disponible ahora. Intenta de nuevo en un momento.",
+      rateLimited: "Demasiadas búsquedas. Intenta de nuevo en un minuto.",
       openReceipt: "Abrir →",
       demoTag: "demo",
     },
@@ -288,6 +295,8 @@ const esDict: Dict = {
       errFileType: "Solo se aceptan imágenes (JPG, PNG, WEBP).",
       errFileTooBig: "Imagen demasiado grande (máx 4 MB).",
       errRateLimited: "Demasiadas solicitudes. Intenta de nuevo en un minuto.",
+      errExtractionFailed:
+        "No se pudo iniciar la extracción. Intenta de nuevo en un momento.",
     },
 };
 

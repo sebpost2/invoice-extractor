@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getSessionId, DEMO_SESSION_ID } from "@/lib/session"
+import { CSV_BOM, csvEscape } from "@/lib/csv"
 
 export async function GET() {
   const sessionId = await getSessionId()
@@ -50,21 +51,10 @@ export async function GET() {
 
   const today = new Date().toISOString().split("T")[0]
 
-  return new NextResponse(header + rows, {
+  return new NextResponse(CSV_BOM + header + rows, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="boletas-${today}.csv"`,
     },
   })
-}
-
-function csvEscape(value: string | null | undefined): string {
-  if (!value) return ""
-  // Neutralize formula injection: a leading =/+/-/@ makes Excel/Sheets
-  // interpret the cell as a formula when opening an exported CSV.
-  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value
-  if (/[",\n]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`
-  }
-  return safe
 }

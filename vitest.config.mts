@@ -4,6 +4,8 @@ import { loadEnv } from "vite"
 const env = loadEnv("", process.cwd(), "")
 
 export default defineConfig({
+  // Resolve the "@/..." alias so route and page modules can be imported in tests.
+  resolve: { tsconfigPaths: true },
   test: {
     // Modules under test import lib/groq.ts, which throws at load time if
     // GROQ_API_KEY is unset — same reason CI sets a dummy value (see

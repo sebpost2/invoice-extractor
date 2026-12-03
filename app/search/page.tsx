@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { headers } from "next/headers";
 import { getSessionId, DEMO_SESSION_ID } from "@/lib/session";
 import { getDict } from "@/lib/i18n";
 import { searchReceipts, type SearchHit } from "@/lib/search";
+import { isSearchRateLimited } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -35,11 +37,15 @@ export default async function SearchPage({
 
   let hits: SearchHit[] = [];
   let errorMessage: string | null = null;
-  if (query) {
+  // Same "search" bucket as POST /api/search, so page + API share one budget.
+  if (query && isSearchRateLimited(await headers(), sessionId)) {
+    errorMessage = t.search.rateLimited;
+  } else if (query) {
     try {
       hits = await searchReceipts(query, sessionId);
     } catch (err) {
-      errorMessage = err instanceof Error ? err.message : "unknown error";
+      console.error("[/search] failed:", err);
+      errorMessage = t.search.errGeneric;
     }
   }
 

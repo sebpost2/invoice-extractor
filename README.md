@@ -6,7 +6,7 @@
 
 [![ci](https://github.com/sebpost2/invoice-extractor/actions/workflows/ci.yml/badge.svg)](https://github.com/sebpost2/invoice-extractor/actions/workflows/ci.yml)
 
-Web app that extracts structured data from Peruvian receipts and invoices using a vision LLM. Upload an image — the model identifies vendor, tax ID (RUC), VAT (IGV), line items and totals in real time, and persists them to a database for visualization.
+Web app that extracts structured data from Peruvian receipts and invoices using a vision LLM. Upload an image and the model reads the vendor, tax ID (RUC), document type and number, date, subtotal, VAT (IGV), total and line items. The fields show up on screen while the model is still writing. The result is checked, saved to Postgres, and shown in a list, a dashboard, a semantic search page and a CSV export. The prompt also handles Chilean documents (RUT, IVA, CLP).
 
 Author: [sebpost2](https://github.com/sebpost2)
 
@@ -16,127 +16,110 @@ Author: [sebpost2](https://github.com/sebpost2)
 
 ## Highlights
 
-- **Live streaming extraction**: extracted fields appear on screen as the LLM emits tokens, not at the end. Implemented with `ReadableStream`, SSE over fetch, and a fault-tolerant partial-JSON parser.
-- **Multimodal vision**: uses Qwen3.8 (via Groq) to read receipt images, including handwritten ones, thermal-paper photos and SUNAT electronic formats.
-- **Per-session isolation**: each visitor gets their own space via a `httpOnly` cookie — no login required.
-- **Interactive dashboard**: KPIs, spend-by-vendor (donut) and spend-by-month (bars) charts with Recharts.
-- **Semantic search over receipts**: free-form natural-language queries (`"energy drinks"`, `"end-of-month groceries"`) embedded by Voyage AI and matched against a pgvector HNSW index. Each new extraction is auto-embedded; old ones can be backfilled with a one-shot script.
-- **CSV export**: download all extracted receipts as Excel-ready CSV.
+- **Streaming extraction**: the server forwards the model's output as it arrives. The browser parses the incomplete JSON with `partial-json` and fills in each field.
+- **Validation before saving**: the model's JSON is coerced into a fixed shape before the insert. A value that doesn't fit (an amount like `"S/ 12.50"`, a date like `2024-02-30`) is saved as `null`.
+- **Receipt page**: the original image, the extracted fields, the line items, the extraction time in ms and the raw model response.
+- **Dashboard**: this month vs. last month, all-time total, average per receipt, top vendor, spend by vendor (donut, top 5 + "Others") and spend by month (bars), with Recharts. Totals use the most common currency. Receipts in other currencies are listed apart, not added in.
+- **Semantic search**: free-form queries (`"energy drinks"`, `"end-of-month groceries"`) are embedded with Voyage AI and matched against receipt embeddings in pgvector.
+- **CSV export**: one row per receipt, without line items. It has a UTF-8 BOM so Excel shows accents correctly, and text cells are escaped against formula injection.
+- **No login**: a `httpOnly` cookie with a UUID, set on the first upload. Lists, dashboard, search and export show that visitor's receipts plus a shared demo set.
+- **English / Spanish**: a toggle saved in a cookie. The default comes from the browser's `Accept-Language`.
+- **Rate limiting**: 5 extractions and 20 searches per minute per client, in memory. The `/search` page and `POST /api/search` share the search budget.
 
 ## Stack
 
 | Layer | Technology |
 |---|---|
-| Framework | Next.js 16 (App Router, Turbopack) |
+| Framework | Next.js 16 (App Router), React 19 |
 | Language | TypeScript |
 | Styling | Tailwind CSS v4 |
-| Database | PostgreSQL (Neon, serverless) + `pgvector` for embeddings |
-| ORM | Prisma 7 with `@prisma/adapter-pg` (`Unsupported("vector(1024)")` for the embedding column + raw SQL for cosine queries) |
-| LLM | Qwen3.8 27B via Groq SDK |
-| Embeddings | Voyage AI `voyage-3.5-lite` (1024-dim, multilingual) |
-| Vector index | pgvector HNSW with `vector_cosine_ops` |
-| Charts | Recharts |
+| Database | PostgreSQL + `pgvector` |
+| ORM | Prisma 7 with `@prisma/adapter-pg`; raw SQL for the vector column |
+| LLM | `qwen/qwen3.8-27b` (vision) via Groq SDK |
+| Embeddings | Voyage AI `voyage-3.5-lite` (1024 dimensions) |
 | Streaming | `ReadableStream` + `partial-json` |
+| Charts | Recharts |
+| Tests / CI | Vitest, ESLint, `tsc`, GitHub Actions |
 | Deploy | Vercel |
 
 ## How it works
 
 ```
-┌──────────┐  multipart    ┌─────────────────┐   stream    ┌──────┐
-│  Client  │ ────────────> │  /api/extract   │ ──────────> │ Groq │
-│ (Browser)│               │ (route handler) │  (vision)   │ LLM  │
-└────┬─────┘               └────────┬────────┘             └──────┘
-     │                              │
-     │     partial JSON chunks      │
-     │ <────────────────────────────┤
-     │                              │
-     │  parsePartialJson(buffer)    │
-     │  → setPartial(...)           │
-     │  → re-render fields          │
-     │                              │
-     │                              ▼
-     │                       ┌────────────┐
-     │                       │   Neon DB  │
-     │                       │ (Receipt)  │
-     │                       └────────────┘
-     │
-     │  on stream complete: redirect to /receipt/[id]
+Browser                         POST /api/extract                     Groq
+(StreamingUploader)             (route handler)                       (vision model)
+   │                                   │                                 │
+   │── multipart: image ──────────────>│                                 │
+   │                                   │── chat completion, stream ─────>│
+   │                                   │<───────────── JSON text deltas ─│
+   │<── text/plain chunks ─────────────│
+   │    partial-json → render fields   │
+   │                                   │  model done:
+   │                                   │  parse → normalize → INSERT ──> Postgres
+   │                                   │  embed (Voyage) → UPDATE ─────> Postgres
+   │<── stream closes ─────────────────│
+   │    redirect to /receipt/[id]
 ```
 
-1. Client uploads the image via `fetch` with `FormData`.
-2. The route handler validates size/type, opens a Groq stream (`stream: true`), and returns a `receiptId` in the `x-receipt-id` header.
-3. Each Groq chunk is forwarded to the client through `ReadableStream`.
-4. The client accumulates chunks in a buffer and parses them with `partial-json` (tolerant to incomplete JSON), updating the UI field by field.
-5. Once the stream finishes, the route handler persists to Postgres and the client redirects to `/receipt/[id]`.
+1. The client uploads the image with `fetch` and `FormData`.
+2. The route handler checks the rate limit and the file (JPEG, PNG or WebP, max 4 MB). Then it opens a Groq stream with `response_format: json_object`, `temperature: 0.1` and reasoning off. If Groq rejects the call, the handler returns `502`.
+3. The response is a chunked `text/plain` stream, not Server-Sent Events. The new receipt id goes in the `x-receipt-id` header. Each Groq chunk is forwarded as is.
+4. The client adds the chunks to a buffer, parses it with `partial-json` and updates the fields.
+5. When the model is done, the server parses the full text, normalizes it, saves the row and tries to embed it. Only then does it close the stream, so the client never redirects to a receipt that doesn't exist yet. If parsing or saving fails, the stream ends with an error and the uploader shows it.
+
+Everything lives in one table, `Receipt`, including the image (`Bytes`). Pages are server components that query Prisma directly.
 
 ## Semantic search
 
-`/search` accepts a free-form query and returns the top 5 receipts ranked by cosine similarity. Backed by Voyage embeddings + pgvector — no full-text search, no manual keyword extraction.
+`/search` and `POST /api/search` take a free-form query and return the closest receipts by cosine similarity.
 
-Pipeline:
+1. **When a receipt is saved**, `buildReceiptText` builds a line like `Proveedor / Vendor: … || Tipo / Type: … || Documento / Document: … || Ítems / Items: A, B`. The labels are in both languages so queries in either language match. The text is embedded with `input_type=document` and the vector is written with raw SQL.
+2. **When searching**, the query is embedded with `input_type=query` and receipts are ordered by cosine distance (`embedding <=> $query`). The default limit is 5; the API accepts `limit` up to 20. Hits more than 0.05 below the best match are dropped, so you can get fewer results than the limit.
+3. **Scope**: the visitor's receipts plus the demo set.
 
-1. **At extraction time** (`/api/extract` route handler) — after the LLM finishes streaming and the receipt is persisted, build a compact text representation (`Vendor: X || Items: A | B | C`) and send it to Voyage as `input_type=document`. Persist the 1024-dim vector to the `embedding` column via raw SQL.
-2. **At query time** (`/search` page or `POST /api/search`) — embed the user's query as `input_type=query` (Voyage's asymmetric mode boosts retrieval), then run `SELECT ... ORDER BY embedding <=> $query::vector LIMIT 5`. The HNSW index makes the lookup O(log n).
-3. **Scope** — results are filtered to the visitor's session + the demo set, so first-time visitors see something useful without uploading.
+Notes:
 
-Design choices:
-
-- **Voyage over local embeddings** (`@huggingface/transformers`): Vercel cold start with a 100MB ONNX model is 5–10s — bad for a demo page. Voyage's free tier is generous (200M tokens lifetime) and p50 latency from Lima is ~100ms.
-- **`voyage-3.5-lite`** over `voyage-3` (full): the lite variant is ~3× cheaper and faster, and the quality drop on short receipt strings is undetectable.
-- **`input_type=document`/`query`** instead of symmetric encoders: Voyage's asymmetric mode is specifically tuned for retrieval and measurably improves top-K accuracy on short corpora.
-- **`Unsupported("vector(1024)")` + raw SQL** instead of a Prisma vector plugin: pgvector operators (`<=>`, `<->`) aren't in Prisma's query builder, so the raw escape hatch is the simpler honest path. Schema stays declarative for everything else.
-- **Best-effort embedding** in `/api/extract`: if Voyage hiccups, the receipt is still saved — the backfill script picks it up later. The user never sees a "failed to embed" error.
-
-One-shot setup (after `prisma db push`):
-
-```bash
-npm run setup:pgvector              # CREATE EXTENSION + ALTER TABLE + CREATE INDEX
-npm run embed:backfill              # embed receipts that don't have an embedding yet
-npm run embed:backfill -- --force   # re-embed every receipt (after changing buildReceiptText)
-```
+- **`Unsupported("vector(1024)")` + raw SQL**: Prisma's query builder has no pgvector operators, so the column is read and written with raw SQL. `scripts/setup-pgvector.ts` creates the extension and an HNSW index (`vector_cosine_ops`).
+- **A failed embedding doesn't lose the receipt**: if Voyage fails, the receipt is still saved and the error is logged. `npm run embed:backfill` embeds receipts without a vector. `npm run embed:backfill -- --force` re-embeds all of them, for example after changing `buildReceiptText`.
 
 ## Design decisions
 
-- **Image stored as `Bytes` in Postgres** instead of Vercel Blob: simpler setup, zero cost. Neon's free tier fits ~5000 compressed receipts. Migrating to Blob if it ever scales is an isolated change.
-- **No auth, no login**: one-year `httpOnly` cookie with a UUID. Friction-less for recruiters to try without signing up; data is isolated per visitor.
-- **`Decimal(12,2)` for amounts**: never `Float` for money. Covers up to S/9,999,999,999.99.
-- **`temperature: 0.1` on the LLM**: deterministic extraction — the same receipt yields the same values on every call.
-- **Top 5 + "Others"** in the donut chart: charts with more than 6 segments become unreadable.
-- **Demo data seeded** via `npm run seed`: the 3 sample receipts are visible to every visitor (special `sessionId = "__demo__"`) without polluting the user's space.
+- **Model output is untrusted input.** JSON mode and a low temperature make the output more regular. They don't guarantee the field types or the same result twice. `normalizeExtraction` coerces every field before the insert, and the raw response is kept in `rawExtraction` so mistakes are easy to check. CSV cells starting with `=`, `+`, `-` or `@` get a `'` prefix so spreadsheets don't run them as formulas.
+- **`Decimal(12,2)` for amounts**: never `Float` for money.
+- **Image stored as `Bytes` in Postgres** instead of a file store: simpler setup, no extra service.
+- **No auth, no login**: a one-year `httpOnly` cookie with a server-generated UUID. Cookie values that aren't a UUID are ignored, so nobody can write into the `__demo__` set. The cookie is not access control: `/receipt/[id]` opens for anyone with the link, on purpose.
+- **Top 5 + "Others"** in the donut chart, so it stays readable.
+- **Demo data** from `npm run seed`: 3 sample receipts under the `__demo__` session, visible to every visitor.
 
 ## Running locally
 
 ### Requirements
 
-- Node.js 20.9+
-- A Postgres database (recommended: [Neon](https://neon.tech) free tier — no idle-time pauses)
-- A free [Groq](https://console.groq.com) API key (Qwen3.8)
+- Node.js `^20.19 || ^22.12 || >=24` (from `package.json`; `.nvmrc` says 22)
+- A Postgres database where `pgvector` can be enabled (for example [Neon](https://neon.tech))
+- A [Groq](https://console.groq.com) API key
+- A [Voyage AI](https://voyageai.com) API key
 
 ### Setup
 
 ```bash
-git clone https://github.com/<your-user>/invoice-extractor
+git clone https://github.com/sebpost2/invoice-extractor.git
 cd invoice-extractor
-npm install
+npm install            # also runs prisma generate
 ```
 
-Create `.env` at the root:
+Copy `.env.example` to `.env` and fill it in (see [Environment variables](#environment-variables)).
 
-```env
-DATABASE_URL="postgresql://user:password@host/db?sslmode=verify-full"
-GROQ_API_KEY="gsk_..."
-VOYAGE_API_KEY="pa-..."  # free tier at https://voyageai.com
-```
-
-Apply the schema and seed demo data:
+Set up the database:
 
 ```bash
-npm run setup:pgvector   # enable pgvector + add embedding column + HNSW index
-npx prisma db push       # syncs the rest of the schema (idempotent after setup)
-npx prisma generate
-npm run seed             # 3 demo receipts
-npm run embed:backfill   # embed the demo receipts so /search works on first load
+npm run setup:pgvector   # 1st run: enables pgvector, then fails (see below)
+npx prisma db push       # creates the Receipt table
+npm run setup:pgvector   # 2nd run: creates the HNSW index
+npm run seed             # optional: 3 demo receipts (calls Groq)
+npm run embed:backfill   # embeds receipts that have no embedding yet
 ```
+
+On an empty database the first `setup:pgvector` run fails after enabling the extension, because the `Receipt` table doesn't exist yet. That's expected. `prisma db push` needs the extension, and the index needs the table. The script uses `IF NOT EXISTS`, so running it again is safe. The index isn't in `schema.prisma`, so run the script again after any later `prisma db push`.
 
 Start the dev server:
 
@@ -150,46 +133,88 @@ Open [http://localhost:3000](http://localhost:3000).
 
 | Variable | Description |
 |---|---|
-| `DATABASE_URL` | Postgres connection string — Neon recommended |
-| `GROQ_API_KEY` | Groq API key for Qwen3.8 |
-| `VOYAGE_API_KEY` | Voyage AI API key for `voyage-3.5-lite` embeddings (free tier) |
+| `DATABASE_URL` | Postgres connection string. Used by the app, the Prisma CLI and the scripts. |
+| `GROQ_API_KEY` | Groq API key for the vision model. |
+| `VOYAGE_API_KEY` | Voyage AI key for embeddings. Without it uploads still work, but they aren't embedded and search fails. |
+
+## Tests and CI
+
+```bash
+npm run test        # Vitest
+npm run lint        # ESLint
+npm run typecheck   # tsc --noEmit
+```
+
+There are 13 unit tests in four files. `lib/extraction.test.ts` covers `extractJson` and `safeParseDate`. `lib/rate-limit.test.ts` covers the rate limiter and how it builds its keys. `app/api/search/route.test.ts` checks that a failed search returns a generic error, and `app/search/page.test.tsx` that the page stops calling Voyage once the limit is hit. They don't need a database or real API keys.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, typecheck, tests and `next build` on Node 22 for pushes and pull requests to `master`.
+
+## API
+
+- `POST /api/extract`, multipart with a `receipt` field. Returns a `text/plain` stream and the receipt id in `x-receipt-id`. Errors are plain text in the visitor's language: `400` (no file, wrong type, over 4 MB), `429` (rate limit), `502` (Groq call failed).
+- `POST /api/search` with `{ "query": string, "limit"?: number }`. Returns `{ "hits": [...] }`. Errors are JSON `{ "error": string }`: `400` (bad JSON or empty query), `429` (rate limit), `500` (Voyage or database error; a generic message, the real error goes to the server log).
+- `GET /api/export` returns `boletas-YYYY-MM-DD.csv`.
 
 ## Project structure
 
 ```
 ├── app/
+│   ├── actions/i18n.ts           # Server action: saves the language cookie
 │   ├── api/
-│   │   ├── extract/route.ts      # SSE streaming endpoint + auto-embed on save
+│   │   ├── extract/route.ts      # Stream from Groq, normalize, save, embed
 │   │   ├── export/route.ts       # CSV export
-│   │   └── search/route.ts       # POST { query } → cosine similarity hits
-│   ├── dashboard/page.tsx        # Charts + KPIs
-│   ├── receipt/[id]/page.tsx     # Extracted receipt detail
-│   ├── search/page.tsx           # Semantic search UI (RSC + GET form)
+│   │   └── search/route.ts       # POST { query, limit? } → { hits }
+│   ├── dashboard/page.tsx        # KPIs + charts
+│   ├── receipt/[id]/page.tsx     # Receipt detail
+│   ├── search/page.tsx           # Search UI (server component + GET form)
+│   ├── layout.tsx                # Root layout + language toggle
+│   ├── error.tsx                 # Error page
+│   ├── opengraph-image.tsx       # Open Graph image
 │   └── page.tsx                  # Home: uploader + list
 ├── components/
 │   ├── StreamingUploader.tsx     # Client: reads stream, parses partial JSON
-│   └── Charts.tsx                # Recharts (donut + bars)
+│   ├── Charts.tsx                # Recharts (donut + bars)
+│   ├── CopyableField.tsx         # Field with a copy button
+│   ├── LanguageToggle.tsx        # EN / ES switch
+│   └── RawExtractionViewer.tsx   # Raw model response
 ├── lib/
-│   ├── prisma.ts                 # Prisma client with Neon adapter
+│   ├── extraction.ts             # Model id, system prompt, JSON parsing + normalization
+│   ├── extraction.test.ts        # Tests
 │   ├── groq.ts                   # Groq client singleton
-│   ├── extraction.ts             # System prompt + non-streaming function
-│   ├── embeddings.ts             # Voyage AI client + receipt text builder
-│   ├── search.ts                 # Cosine query with HNSW index
-│   └── session.ts                # Anonymous session cookie
+│   ├── embeddings.ts             # Voyage AI call + receipt text builder
+│   ├── search.ts                 # Cosine-distance query (raw SQL)
+│   ├── prisma.ts                 # Prisma client with the pg adapter
+│   ├── session.ts                # Anonymous session cookie
+│   ├── session-id.ts             # Session id validation
+│   ├── rate-limit.ts             # In-memory rate limiter
+│   ├── rate-limit.test.ts        # Tests
+│   ├── csv.ts                    # CSV escaping + BOM
+│   ├── dashboard-stats.ts        # Dashboard numbers
+│   ├── i18n.ts                   # EN / ES strings + language detection
+│   └── i18n-lang.ts              # Language type + cookie name
 ├── prisma/
 │   └── schema.prisma             # Receipt model + Unsupported("vector(1024)") embedding
-└── scripts/
-    ├── seed-demo.ts              # Seed script (npm run seed)
-    ├── setup-pgvector.ts         # One-time: CREATE EXTENSION + INDEX
-    ├── backfill-embeddings.ts    # Embed any receipts that don't have one yet
-    └── seed/                     # Demo images
+├── public/samples/               # Sample receipts for the uploader
+├── scripts/
+│   ├── setup-pgvector.ts         # CREATE EXTENSION + embedding column + HNSW index
+│   ├── seed-demo.ts              # Seed script (npm run seed)
+│   ├── backfill-embeddings.ts    # Embeds receipts that don't have one yet
+│   └── seed/                     # Demo images
+└── .github/workflows/ci.yml      # Lint, typecheck, test, build
 ```
 
 ## Known limitations
 
-- The LLM can be wrong on blurry receipts, illegible handwriting, or poor lighting. Accuracy is roughly ~90% on clean digital receipts and ~70% on thermal-paper photos.
-- No re-extraction or manual editing yet — if the model gets it wrong, you have to re-upload.
-- Only supports images (JPG/PNG/WEBP). PDFs would require a render step first.
+- The model can get blurry, handwritten or badly lit documents wrong. Accuracy hasn't been measured; there's no evaluation set yet.
+- No manual editing or re-extraction. If a field is wrong, you have to upload again.
+- Images only (JPEG, PNG, WebP, max 4 MB). PDFs would need a render step first.
+- The rate limiter is in memory. It resets on restart and isn't shared between server instances.
+- Anyone with a receipt's link can open it.
+- Few tests: two helper modules, plus one test each for the search route and page.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ---
 

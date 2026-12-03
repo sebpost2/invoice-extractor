@@ -4,23 +4,19 @@
  * Returns: { hits: SearchHit[] }
  *
  * Scoped to the user's session cookie + the demo set. Returns 400 on
- * an empty query, 500 on Voyage errors (with the upstream message
- * surfaced for diagnosability — this is a dev-friendly demo, not a
- * hardened public API).
+ * an empty query, 500 on Voyage/database errors with a generic localized
+ * message (the real error is only logged server-side).
  */
 
 import { NextResponse } from "next/server";
 import { getSessionId } from "@/lib/session";
 import { searchReceipts, DEFAULT_SEARCH_LIMIT } from "@/lib/search";
-import { isRateLimited } from "@/lib/rate-limit";
-
-const RATE_LIMIT = 20;
-const RATE_WINDOW_MS = 60_000;
+import { isSearchRateLimited } from "@/lib/rate-limit";
+import { getDict } from "@/lib/i18n";
 
 export async function POST(req: Request) {
-  const rateKey =
-    (await getSessionId()) ?? req.headers.get("x-forwarded-for") ?? "anonymous";
-  if (isRateLimited(rateKey, RATE_LIMIT, RATE_WINDOW_MS)) {
+  const sessionId = await getSessionId();
+  if (isSearchRateLimited(req.headers, sessionId)) {
     return NextResponse.json(
       { error: "too many requests, try again in a minute" },
       { status: 429 },
@@ -49,12 +45,11 @@ export async function POST(req: Request) {
       : DEFAULT_SEARCH_LIMIT;
 
   try {
-    const sessionId = await getSessionId();
     const hits = await searchReceipts(query, sessionId, limit);
     return NextResponse.json({ hits });
   } catch (err) {
     console.error("[/api/search] failed:", err);
-    const message = err instanceof Error ? err.message : "unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const t = await getDict();
+    return NextResponse.json({ error: t.search.errGeneric }, { status: 500 });
   }
 }

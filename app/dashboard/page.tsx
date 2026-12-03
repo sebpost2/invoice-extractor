@@ -4,6 +4,14 @@ import { prisma } from "@/lib/prisma";
 import { getSessionId, DEMO_SESSION_ID } from "@/lib/session";
 import { MonthlyBarChart, VendorPieChart } from "@/components/Charts";
 import { getDict } from "@/lib/i18n";
+import {
+  computeMonthly,
+  computeStats,
+  computeVendors,
+  pickPrimaryCurrency,
+  utcMonthStart,
+  type DashboardReceipt,
+} from "@/lib/dashboard-stats";
 
 export const dynamic = "force-dynamic";
 
@@ -14,13 +22,6 @@ export async function generateMetadata(): Promise<Metadata> {
     description: t.meta.dashboardDescription,
   };
 }
-
-type Receipt = {
-  vendorName: string | null;
-  total: number | null;
-  currency: string;
-  issueDate: Date | null;
-};
 
 export default async function DashboardPage() {
   const sessionId = await getSessionId();
@@ -42,7 +43,7 @@ export default async function DashboardPage() {
     },
   });
 
-  const allReceipts: Receipt[] = rows.map((r) => ({
+  const allReceipts: DashboardReceipt[] = rows.map((r) => ({
     vendorName: r.vendorName,
     total: r.total != null ? Number(r.total) : null,
     currency: r.currency,
@@ -53,20 +54,9 @@ export default async function DashboardPage() {
   // currencies (e.g. the SGD sample vs. PEN samples), so scope every
   // chart/total to the session's most common currency rather than
   // summing incompatible amounts together.
-  const currencyCounts = new Map<string, number>();
-  for (const r of allReceipts) {
-    currencyCounts.set(r.currency, (currencyCounts.get(r.currency) ?? 0) + 1);
-  }
-  let primaryCurrency = "PEN";
-  let maxCount = 0;
-  for (const [currency, count] of currencyCounts) {
-    if (count > maxCount) {
-      maxCount = count;
-      primaryCurrency = currency;
-    }
-  }
+  const primaryCurrency = pickPrimaryCurrency(allReceipts);
   const receipts = allReceipts.filter((r) => r.currency === primaryCurrency);
-  const otherCurrencyTotals = [...currencyCounts.keys()]
+  const otherCurrencyTotals = [...new Set(allReceipts.map((r) => r.currency))]
     .filter((currency) => currency !== primaryCurrency)
     .map((currency) => {
       const rs = allReceipts.filter((r) => r.currency === currency);
@@ -77,17 +67,11 @@ export default async function DashboardPage() {
       };
     });
 
+  // Issue dates are calendar dates stored as UTC midnight, so the month
+  // boundaries are computed in UTC too (see lib/dashboard-stats.ts).
   const now = new Date();
-  const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const lastMonthEnd = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    0,
-    23,
-    59,
-    59,
-  );
+  const thisMonthStart = utcMonthStart(now);
+  const lastMonthStart = utcMonthStart(now, -1);
 
   const thisMonthReceipts = receipts.filter(
     (r) => r.issueDate && r.issueDate >= thisMonthStart,
@@ -96,7 +80,7 @@ export default async function DashboardPage() {
     (r) =>
       r.issueDate &&
       r.issueDate >= lastMonthStart &&
-      r.issueDate <= lastMonthEnd,
+      r.issueDate < thisMonthStart,
   );
 
   const allTime = computeStats(receipts);
@@ -131,7 +115,7 @@ export default async function DashboardPage() {
             {t.dashboard.totalThisMonth}
           </p>
           <p className="text-4xl md:text-5xl font-bold mt-2">
-            {formatMoney(thisMonth.totalSpent, thisMonth.currency)}
+            {formatMoney(thisMonth.totalSpent, primaryCurrency)}
           </p>
           <div className="flex items-center gap-3 mt-3">
             <p className="text-sm text-blue-100">
@@ -150,11 +134,11 @@ export default async function DashboardPage() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <KPI
             label={t.dashboard.totalAllTime}
-            primary={formatMoney(allTime.totalSpent, allTime.currency)}
+            primary={formatMoney(allTime.totalSpent, primaryCurrency)}
           />
           <KPI
             label={t.dashboard.avgPerReceipt}
-            primary={formatMoney(allTime.avg, allTime.currency)}
+            primary={formatMoney(allTime.avg, primaryCurrency)}
             secondary={t.dashboard.totalReceiptsCount(allTime.count)}
           />
           <KPI
@@ -162,7 +146,7 @@ export default async function DashboardPage() {
             primary={allTime.topVendor ?? "—"}
             secondary={
               allTime.topVendor
-                ? formatMoney(allTime.topVendorAmount, allTime.currency)
+                ? formatMoney(allTime.topVendorAmount, primaryCurrency)
                 : undefined
             }
           />
@@ -277,71 +261,4 @@ function KPI({
 
 function formatMoney(value: number, currency: string): string {
   return `${currency} ${value.toFixed(2)}`;
-}
-
-function computeStats(receipts: Receipt[]) {
-  const totalSpent = receipts.reduce((sum, r) => sum + (r.total ?? 0), 0);
-  const count = receipts.length;
-  const avg = count > 0 ? totalSpent / count : 0;
-  const currency = receipts[0]?.currency ?? "PEN";
-
-  const vendorTotals = new Map<string, number>();
-  for (const r of receipts) {
-    if (!r.vendorName || r.total == null) continue;
-    vendorTotals.set(
-      r.vendorName,
-      (vendorTotals.get(r.vendorName) ?? 0) + r.total,
-    );
-  }
-  let topVendor: string | null = null;
-  let topVendorAmount = 0;
-  for (const [name, amount] of vendorTotals) {
-    if (amount > topVendorAmount) {
-      topVendorAmount = amount;
-      topVendor = name;
-    }
-  }
-
-  return { totalSpent, count, avg, currency, topVendor, topVendorAmount };
-}
-
-function computeMonthly(receipts: Receipt[]) {
-  const months = new Map<string, number>();
-  for (const r of receipts) {
-    if (!r.issueDate || r.total == null) continue;
-    const key = `${r.issueDate.getFullYear()}-${String(
-      r.issueDate.getMonth() + 1,
-    ).padStart(2, "0")}`;
-    months.set(key, (months.get(key) ?? 0) + r.total);
-  }
-
-  return [...months.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .slice(-12)
-    .map(([month, total]) => ({
-      month,
-      total: Math.round(total * 100) / 100,
-    }));
-}
-
-function computeVendors(receipts: Receipt[], othersLabel: string) {
-  const map = new Map<string, number>();
-  for (const r of receipts) {
-    if (!r.vendorName || r.total == null) continue;
-    map.set(r.vendorName, (map.get(r.vendorName) ?? 0) + r.total);
-  }
-
-  const sorted = [...map.entries()]
-    .map(([name, total]) => ({
-      name,
-      total: Math.round(total * 100) / 100,
-    }))
-    .sort((a, b) => b.total - a.total);
-
-  const top = sorted.slice(0, 5);
-  const restTotal = sorted.slice(5).reduce((s, v) => s + v.total, 0);
-  if (restTotal > 0) {
-    top.push({ name: othersLabel, total: Math.round(restTotal * 100) / 100 });
-  }
-  return top;
 }

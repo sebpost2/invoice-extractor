@@ -1,14 +1,18 @@
 import { cookies } from "next/headers"
 import { randomUUID } from "crypto"
+import { isValidSessionId } from "./session-id"
 
 const COOKIE_NAME = "iex_session"
 const ONE_YEAR_SECONDS = 60 * 60 * 24 * 365
 
 export const DEMO_SESSION_ID = "__demo__"
 
+// Returns null for a missing cookie and for any value we did not mint
+// ourselves (see isValidSessionId) — callers then fall back to demo-only.
 export async function getSessionId(): Promise<string | null> {
   const store = await cookies()
-  return store.get(COOKIE_NAME)?.value ?? null
+  const value = store.get(COOKIE_NAME)?.value
+  return isValidSessionId(value) ? value : null
 }
 
 // Builds the raw Set-Cookie header value. Used instead of cookies().set()
@@ -24,7 +28,8 @@ export async function ensureSessionId(): Promise<{
 }> {
   const store = await cookies()
   const existing = store.get(COOKIE_NAME)?.value
-  if (existing) return { sessionId: existing, isNew: false }
+  // A forged/invalid cookie is treated like no cookie: a fresh id replaces it.
+  if (isValidSessionId(existing)) return { sessionId: existing, isNew: false }
 
   const newId = randomUUID()
   store.set(COOKIE_NAME, newId, {
