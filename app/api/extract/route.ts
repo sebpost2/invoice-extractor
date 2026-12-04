@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto"
+import Groq from "groq-sdk"
 import { NextResponse } from "next/server"
 import { groq } from "@/lib/groq"
 import { prisma } from "@/lib/prisma"
@@ -44,6 +45,10 @@ function openGroqStream(mimeType: string, base64: string) {
     temperature: 0.1,
     max_completion_tokens: 4096,
     stream: true,
+  }, {
+    // The free tier caps requests per day; retrying a 429 only burns the
+    // function's time limit, so fail fast and say so (see the catch below).
+    maxRetries: 0,
   })
 }
 
@@ -87,6 +92,9 @@ export async function POST(req: Request) {
     groqStream = await openGroqStream(file.type, base64)
   } catch (err) {
     console.error("Groq request failed:", err)
+    if (err instanceof Groq.RateLimitError) {
+      return new Response(t.api.errDemoLimit, { status: 429 })
+    }
     return new Response(t.api.errExtractionFailed, { status: 502 })
   }
 

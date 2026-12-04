@@ -148,6 +148,8 @@ const enDict = {
       errRateLimited: "Too many requests. Try again in a minute.",
       errExtractionFailed:
         "The extraction could not be started. Try again in a moment.",
+      errDemoLimit:
+        "The demo reached its AI usage limit. Try again in a few minutes or tomorrow.",
     },
 };
 
@@ -297,6 +299,8 @@ const esDict: Dict = {
       errRateLimited: "Demasiadas solicitudes. Intenta de nuevo en un minuto.",
       errExtractionFailed:
         "No se pudo iniciar la extracción. Intenta de nuevo en un momento.",
+      errDemoLimit:
+        "La demo alcanzó su límite de uso de IA. Vuelve a intentarlo en unos minutos o mañana.",
     },
 };
 
